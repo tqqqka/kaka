@@ -461,6 +461,19 @@ h2 {
   color: var(--muted);
 }
 
+.tip {
+  padding: 12px 14px;
+  border-radius: 14px;
+  font-size: 13px;
+  color: var(--muted);
+  background: rgba(124, 155, 255, 0.08);
+  border: 1px solid rgba(124, 155, 255, 0.22);
+}
+
+.tip b {
+  color: var(--text);
+}
+
 .error-box {
   display: flex;
   flex-direction: column;

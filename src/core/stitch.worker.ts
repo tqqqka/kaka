@@ -1,14 +1,13 @@
-import { Accumulator } from './blend';
+import { Accumulator, blurLum, buildGhostReference, type GhostReference, type SmallLum } from './blend';
 import { renderDemoPanorama } from './demo';
-import type { CamModel } from './projection';
-import { refine, type RefineShot } from './refine';
+import { lumGain, refine, type RefineResult, type RefineShot } from './refine';
 
 /** Тяжёлые вычисления сшивания — в отдельном потоке, чтобы интерфейс не зависал. */
 
 export type WorkerRequest =
   | { type: 'refine'; shots: RefineShot[] }
   | { type: 'begin'; width: number; height: number }
-  | { type: 'add'; buffer: ArrayBuffer; w: number; h: number; cam: CamModel; gain: number }
+  | { type: 'add'; index: number; buffer: ArrayBuffer; w: number; h: number }
   | { type: 'finish' }
   | { type: 'demo'; width: number; height: number };
 
@@ -18,32 +17,46 @@ const ctx = self as unknown as {
 };
 
 let acc: Accumulator | null = null;
+let small: SmallLum[] = [];
+let refined: RefineResult | null = null;
+let ghostRef: GhostReference | null = null;
 
 ctx.onmessage = (e) => {
   const m = e.data;
   try {
     switch (m.type) {
       case 'refine': {
-        const result = refine(m.shots, {
+        small = m.shots.map((s) => blurLum({ lum: s.lum, w: s.w, h: s.h }));
+        refined = refine(m.shots, {
           anchor: 0,
           onProgress: (p) => ctx.postMessage({ type: 'progress', p }),
         });
-        ctx.postMessage({ type: 'done', result });
+        ghostRef = buildGhostReference(small, refined.cams, refined.gains.map(lumGain));
+        ctx.postMessage({ type: 'done', result: refined });
         break;
       }
       case 'begin':
         acc = new Accumulator(m.width, m.height);
         ctx.postMessage({ type: 'done' });
         break;
-      case 'add':
-        if (!acc) throw new Error('Сшивание не начато');
-        acc.add({ data: new Uint8ClampedArray(m.buffer), w: m.w, h: m.h }, m.cam, m.gain);
+      case 'add': {
+        if (!acc || !refined) throw new Error('Сшивание не начато');
+        const g = refined.gains[m.index];
+        acc.add(
+          { data: new Uint8ClampedArray(m.buffer), w: m.w, h: m.h },
+          refined.cams[m.index],
+          g,
+          ghostRef ? { ...ghostRef, small: small[m.index], lumGain: lumGain(g) } : undefined,
+        );
         ctx.postMessage({ type: 'done' });
         break;
+      }
       case 'finish': {
         if (!acc) throw new Error('Сшивание не начато');
         const { rgba, coverage } = acc.finish();
         acc = null;
+        small = [];
+        ghostRef = null;
         ctx.postMessage({ type: 'done', result: { buffer: rgba.buffer, coverage } }, [rgba.buffer]);
         break;
       }

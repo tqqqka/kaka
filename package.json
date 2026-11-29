@@ -1,7 +1,7 @@
 {
   "name": "panorama360",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "PWA для съёмки и сшивания 360° панорам на телефоне",
   "type": "module",
   "scripts": {

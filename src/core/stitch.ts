@@ -87,8 +87,8 @@ export async function stitchShots(shots: Shot[], opts: StitchOptions = {}): Prom
     report(0, 'Изучаем снимки');
     const small = [];
     for (let i = 0; i < shots.length; i++) {
-      const img = await decodeScaled(shots[i].blob, 192);
-      small.push({ lum: toLuminance(img), w: img.w, h: img.h, cam: cams[i] });
+      const img = await decodeScaled(shots[i].blob, 256);
+      small.push({ lum: toLuminance(img), rgb: img.data, w: img.w, h: img.h, cam: cams[i] });
       report((0.1 * (i + 1)) / shots.length, 'Изучаем снимки');
     }
     const refined = await worker.call<RefineResult>({ type: 'refine', shots: small }, [], (p) =>
@@ -103,10 +103,9 @@ export async function stitchShots(shots: Shot[], opts: StitchOptions = {}): Prom
       const longFov = cam.aspect < 1 ? cam.vfov : hfovOf(cam.vfov, cam.aspect);
       const need = Math.min(2048, Math.max(512, Math.ceil(longFov * pxPerDeg * 1.25)));
       const img = await decodeScaled(shots[i].blob, need);
-      await worker.call(
-        { type: 'add', buffer: img.data.buffer as ArrayBuffer, w: img.w, h: img.h, cam, gain: refined.gains[i] },
-        [img.data.buffer as ArrayBuffer],
-      );
+      await worker.call({ type: 'add', index: i, buffer: img.data.buffer as ArrayBuffer, w: img.w, h: img.h }, [
+        img.data.buffer as ArrayBuffer,
+      ]);
       report(0.35 + (0.55 * (i + 1)) / shots.length, 'Сшиваем панораму');
     }
 

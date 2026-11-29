@@ -1,11 +1,134 @@
 import { halfTans, quatToMat3, transpose3, type CamModel, type RGBAImage } from './projection';
 
+/** Уменьшенная яркость кадра — для опорной карты против «призраков». */
+export interface SmallLum {
+  lum: Float32Array;
+  w: number;
+  h: number;
+}
+
+/**
+ * Размытие яркости для детектора призраков: остаточные сдвиги краёв
+ * на доли градуса не должны считаться «призраком», а человек — должен.
+ */
+export function blurLum(s: SmallLum, radius = 2): SmallLum {
+  const { w, h } = s;
+  const tmp = new Float32Array(w * h), out = new Float32Array(w * h);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      let sum = 0, n = 0;
+      for (let k = -radius; k <= radius; k++) {
+        const xx = x + k;
+        if (xx < 0 || xx >= w) continue;
+        sum += s.lum[y * w + xx];
+        n++;
+      }
+      tmp[y * w + x] = sum / n;
+    }
+  }
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      let sum = 0, n = 0;
+      for (let k = -radius; k <= radius; k++) {
+        const yy = y + k;
+        if (yy < 0 || yy >= h) continue;
+        sum += tmp[yy * w + x];
+        n++;
+      }
+      out[y * w + x] = sum / n;
+    }
+  }
+  return { lum: out, w, h };
+}
+
+/** Степень, в которую возводится вес «центральности»: больше — уже шов. */
+export const BLEND_POWER = 4;
+
+/** Опорная карта: для каждой точки — яркость самого «центрального» кадра. */
+export interface GhostReference {
+  ref: Float32Array;
+  RW: number;
+  RH: number;
+}
+
+/** Данные кадра для подавления призраков при добавлении в накопитель. */
+export interface GhostInfo extends GhostReference {
+  small: SmallLum;
+  lumGain: number;
+}
+
+function lumBilinear(s: SmallLum, fx: number, fy: number): number {
+  const { w, h, lum } = s;
+  if (fx < 0) fx = 0; else if (fx > w - 1) fx = w - 1;
+  if (fy < 0) fy = 0; else if (fy > h - 1) fy = h - 1;
+  const x0 = fx | 0, y0 = fy | 0;
+  const x1 = x0 + 1 < w ? x0 + 1 : x0, y1 = y0 + 1 < h ? y0 + 1 : y0;
+  const ax = fx - x0, ay = fy - y0;
+  return (
+    (lum[y0 * w + x0] * (1 - ax) + lum[y0 * w + x1] * ax) * (1 - ay) +
+    (lum[y1 * w + x0] * (1 - ax) + lum[y1 * w + x1] * ax) * ay
+  );
+}
+
+/**
+ * Строит опорную карту «без призраков»: каждую точку панорамы берём
+ * из одного кадра — того, в чей центр она ближе всего попадает.
+ * Потом при смешивании кадры, которые с ней не согласны (там прошёл человек,
+ * или предмет сдвинулся из-за параллакса), почти не учитываются.
+ */
+export function buildGhostReference(
+  shots: SmallLum[],
+  cams: CamModel[],
+  lumGains: number[],
+  RW = 1024,
+  RH = 512,
+): GhostReference {
+  const ref = new Float32Array(RW * RH).fill(-1);
+  const best = new Float32Array(RW * RH);
+  const sinLon = new Float64Array(RW), cosLon = new Float64Array(RW);
+  for (let x = 0; x < RW; x++) {
+    const lon = ((x + 0.5) / RW - 0.5) * 2 * Math.PI;
+    sinLon[x] = Math.sin(lon);
+    cosLon[x] = Math.cos(lon);
+  }
+  for (let i = 0; i < shots.length; i++) {
+    const R = transpose3(quatToMat3(cams[i].q));
+    const [th, tv] = halfTans(cams[i]);
+    const s = shots[i];
+    for (let y = 0; y < RH; y++) {
+      const lat = Math.PI / 2 - ((y + 0.5) / RH) * Math.PI;
+      const sl = Math.sin(lat), cl = Math.cos(lat);
+      for (let x = 0; x < RW; x++) {
+        const dx = cl * sinLon[x], dy = sl, dz = -cl * cosLon[x];
+        const cz = R[6] * dx + R[7] * dy + R[8] * dz;
+        if (cz > -1e-6) continue;
+        const iz = -1 / cz;
+        const nx = ((R[0] * dx + R[1] * dy + R[2] * dz) * iz) / th;
+        if (nx <= -1 || nx >= 1) continue;
+        const ny = ((R[3] * dx + R[4] * dy + R[5] * dz) * iz) / tv;
+        if (ny <= -1 || ny >= 1) continue;
+        const a = (1 - nx * nx) * (1 - ny * ny);
+        const p = y * RW + x;
+        if (a > best[p]) {
+          best[p] = a;
+          ref[p] = lumGains[i] * lumBilinear(s, (nx + 1) * 0.5 * s.w - 0.5, (1 - ny) * 0.5 * s.h - 0.5);
+        }
+      }
+    }
+  }
+  return { ref, RW, RH };
+}
+
+/** Насколько кадр может отличаться от опорной карты, прежде чем его вес начнёт падать. */
+const GHOST_TOLERANCE = 0.06;
+
 /**
  * Накопитель эквиректангулярной панорамы.
  *
  * Кадры добавляются по одному (в памяти держится только текущий кадр),
- * каждый пиксель панорамы — взвешенное среднее всех кадров, которые его видят.
- * Вес убывает к краям кадра, поэтому швы получаются мягкими.
+ * каждый пиксель панорамы — взвешенное среднее кадров, которые его видят.
+ * Вес резко убывает к краям кадра (узкие швы), а с опорной картой
+ * ещё и подавляются кадры с «призраками».
  */
 export class Accumulator {
   readonly W: number;
@@ -14,10 +137,12 @@ export class Accumulator {
   private wsum: Float32Array;
   private sinLon: Float64Array;
   private cosLon: Float64Array;
+  private power: number;
 
-  constructor(W: number, H: number) {
+  constructor(W: number, H: number, power = BLEND_POWER) {
     this.W = W;
     this.H = H;
+    this.power = power;
     this.acc = new Float32Array(W * H * 3);
     this.wsum = new Float32Array(W * H);
     this.sinLon = new Float64Array(W);
@@ -29,8 +154,17 @@ export class Accumulator {
     }
   }
 
-  add(img: RGBAImage, cam: CamModel, gain = 1): void {
-    const { W, H, acc, wsum, sinLon, cosLon } = this;
+  add(img: RGBAImage, cam: CamModel, gain: number | ArrayLike<number> = 1, ghost?: GhostInfo): void {
+    const { W, H, acc, wsum, sinLon, cosLon, power } = this;
+    const gr = typeof gain === 'number' ? gain : gain[0];
+    const gg = typeof gain === 'number' ? gain : gain[1];
+    const gb = typeof gain === 'number' ? gain : gain[2];
+    let refX: Int32Array | null = null;
+    if (ghost) {
+      refX = new Int32Array(W);
+      for (let x = 0; x < W; x++) refX[x] = Math.min(ghost.RW - 1, ((x * ghost.RW) / W) | 0);
+    }
+    const invTol = 1 / GHOST_TOLERANCE;
     const R = transpose3(quatToMat3(cam.q)); // мир → камера
     const [th, tv] = halfTans(cam);
     const iw = img.w, ih = img.h, data = img.data;
@@ -67,6 +201,7 @@ export class Accumulator {
       const lat = Math.PI / 2 - ((y + 0.5) / H) * Math.PI;
       const sl = Math.sin(lat), cl = Math.cos(lat);
       const row = y * W;
+      const refRow = ghost ? Math.min(ghost.RH - 1, ((y * ghost.RH) / H) | 0) * ghost.RW : 0;
       for (let k = 0; k < xCount; k++) {
         let x = xStart + k;
         if (x < 0) x += W; else if (x >= W) x -= W;
@@ -79,7 +214,16 @@ export class Accumulator {
         const ny = ((r10 * dx + r11 * dy + r12 * dz) * iz) / tv;
         if (ny <= -1 || ny >= 1) continue;
         const a = (1 - nx * nx) * (1 - ny * ny);
-        const wt = a * a;
+        let wt = power === 4 ? a * a * a * a : power === 2 ? a * a : Math.pow(a, power);
+        if (ghost) {
+          const r = ghost.ref[refRow + refX![x]];
+          if (r >= 0) {
+            const ls = ghost.lumGain * lumBilinear(ghost.small, (nx + 1) * 0.5 * ghost.small.w - 0.5, (1 - ny) * 0.5 * ghost.small.h - 0.5);
+            const d = (ls - r) * invTol;
+            const d2 = d * d;
+            wt /= 1 + d2 * d2;
+          }
+        }
 
         // билинейная выборка
         let px = (nx + 1) * sx - 0.5, py = (1 - ny) * sy - 0.5;
@@ -91,11 +235,10 @@ export class Accumulator {
         const i00 = (iy * iw + ix) * 4, i10 = (iy * iw + ix1) * 4;
         const i01 = (iy1 * iw + ix) * 4, i11 = (iy1 * iw + ix1) * 4;
         const w00 = (1 - ax) * (1 - ay), w10 = ax * (1 - ay), w01 = (1 - ax) * ay, w11 = ax * ay;
-        const g = wt * gain;
         const o = (row + x) * 3;
-        acc[o] += g * (data[i00] * w00 + data[i10] * w10 + data[i01] * w01 + data[i11] * w11);
-        acc[o + 1] += g * (data[i00 + 1] * w00 + data[i10 + 1] * w10 + data[i01 + 1] * w01 + data[i11 + 1] * w11);
-        acc[o + 2] += g * (data[i00 + 2] * w00 + data[i10 + 2] * w10 + data[i01 + 2] * w01 + data[i11 + 2] * w11);
+        acc[o] += wt * gr * (data[i00] * w00 + data[i10] * w10 + data[i01] * w01 + data[i11] * w11);
+        acc[o + 1] += wt * gg * (data[i00 + 1] * w00 + data[i10 + 1] * w10 + data[i01 + 1] * w01 + data[i11 + 1] * w11);
+        acc[o + 2] += wt * gb * (data[i00 + 2] * w00 + data[i10 + 2] * w10 + data[i01 + 2] * w01 + data[i11 + 2] * w11);
         wsum[row + x] += wt;
       }
     }

@@ -19,7 +19,7 @@ export const STAGE_TITLES: Record<Stage, string> = {
 };
 
 export const STAGE_HINTS: Record<Stage, string> = {
-  0: 'Поворачивайся по кругу, телефон держи вертикально',
+  0: 'Поворачивайся на месте, телефон держи у лица',
   1: 'Теперь круг, наклонив телефон немного вверх',
   2: 'Направь камеру прямо вверх',
   3: 'Круг, наклонив телефон немного вниз',
@@ -43,6 +43,8 @@ export interface PlanOptions {
   baseYaw: number;
   /** доля перекрытия соседних кадров */
   overlap?: number;
+  /** наклон колец «выше» и «ниже», градусы */
+  ringPitch?: number;
 }
 
 export const RING_PITCH = 45;
@@ -68,12 +70,13 @@ export function buildPlan(opts: PlanOptions): Target[] {
   const n0 = ringCount(opts.hfov, 0, overlap);
   for (let k = 0; k < n0; k++) push(0, opts.baseYaw + (k * 2 * Math.PI) / n0, 0);
 
-  const n1 = ringCount(opts.hfov, RING_PITCH, overlap);
-  for (let k = 0; k < n1; k++) push(1, opts.baseYaw + ((k + 0.5) * 2 * Math.PI) / n1, RING_PITCH);
+  const rp = opts.ringPitch ?? RING_PITCH;
+  const n1 = ringCount(opts.hfov, rp, overlap);
+  for (let k = 0; k < n1; k++) push(1, opts.baseYaw + ((k + 0.5) * 2 * Math.PI) / n1, rp);
 
   push(2, opts.baseYaw, 90);
 
-  for (let k = 0; k < n1; k++) push(3, opts.baseYaw + ((k + 0.5) * 2 * Math.PI) / n1, -RING_PITCH);
+  for (let k = 0; k < n1; k++) push(3, opts.baseYaw + ((k + 0.5) * 2 * Math.PI) / n1, -rp);
 
   push(4, opts.baseYaw, -90);
   return targets;

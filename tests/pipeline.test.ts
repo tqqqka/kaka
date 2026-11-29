@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { SphereGeometry } from 'three';
-import { Accumulator } from '../src/core/blend';
+import { Accumulator, buildGhostReference } from '../src/core/blend';
 import { renderDemoPanorama } from '../src/core/demo';
 import { buildPlan } from '../src/core/plan';
 import {
@@ -16,7 +16,7 @@ import {
   type CamModel,
   type RGBAImage,
 } from '../src/core/projection';
-import { refine } from '../src/core/refine';
+import { lumGain, refine, type Gain3 } from '../src/core/refine';
 
 // детерминированный ГПСЧ
 function rng(seed: number) {
@@ -100,6 +100,20 @@ describe('план съёмки', () => {
     expect(plan.length).toBeLessThan(45);
   });
 
+  it('план закрывает всю сферу без щелей — и для кадра 3:4, и для 16:9', () => {
+    for (const aspect of [3 / 4, 9 / 16]) {
+      for (const longFov of [65, 100]) {
+        const plan = buildPlan({ hfov: hfovOf(longFov, aspect), vfov: longFov, baseYaw: 0.4 });
+        const acc = new Accumulator(1024, 512);
+        const img = { data: new Uint8ClampedArray(16 * 4).fill(128), w: 4, h: 4 };
+        for (const t of plan) acc.add(img, { q: quatFromYawPitchRoll(t.yaw, t.pitch, 0.3), vfov: longFov, aspect });
+        const cov = acc.coverage();
+        console.log(`покрытие ${aspect.toFixed(2)} FOV ${longFov}: ${(cov * 100).toFixed(3)}%, кадров ${plan.length}`);
+        expect(cov, `aspect ${aspect.toFixed(2)}, FOV ${longFov}`).toBe(1);
+      }
+    }
+  });
+
   it('с широким объективом кадров меньше', () => {
     const a = buildPlan({ hfov: 41, vfov: 66, baseYaw: 0 }).length;
     const b = buildPlan({ hfov: hfovOf(100, 3 / 4), vfov: 100, baseYaw: 0 }).length;
@@ -110,6 +124,7 @@ describe('план съёмки', () => {
 describe('сшивание', () => {
   const W = 512, H = 256;
   const world: RGBAImage = { data: renderDemoPanorama(W, H), w: W, h: H };
+  const truthData = world.data as Uint8ClampedArray;
   const TRUE_VFOV = 62;
   const ASPECT = 3 / 4;
   const PW = 96, PH = 128;
@@ -124,35 +139,89 @@ describe('сшивание', () => {
     const sigma = idx === 0 ? 0 : 1.5 * DEG;
     const noise = quatFromAxisAngle(gauss(r), gauss(r), gauss(r), gauss(r) * sigma);
     const noisy: CamModel = { q: quatMul(qTrue, noise), vfov: TRUE_VFOV * 1.05, aspect: ASPECT };
-    return { img, truth, noisy };
+    return { img, truth, noisy, stage: t.stage };
   });
+  const imgs = shots.map((s) => s.img);
+  const truthCams = shots.map((s) => s.truth);
 
-  const stitch = (cams: CamModel[], gains?: number[]) => {
+  const stitch = (images: RGBAImage[], cams: CamModel[], gains?: Gain3[], deghost = true) => {
     const acc = new Accumulator(W, H);
-    shots.forEach((s, i) => acc.add(s.img, cams[i], gains?.[i] ?? 1));
+    const small = images.map((im) => ({ lum: lumOf(im), w: im.w, h: im.h }));
+    const lg = cams.map((_, i) => (gains ? lumGain(gains[i]) : 1));
+    const ref = deghost ? buildGhostReference(small, cams, lg, 256, 128) : undefined;
+    images.forEach((im, i) =>
+      acc.add(im, cams[i], gains?.[i] ?? 1, ref ? { ...ref, small: small[i], lumGain: lg[i] } : undefined),
+    );
     return acc.finish();
+  };
+  const sumDiff = (a: Uint8ClampedArray, b: Uint8ClampedArray) => {
+    let s = 0;
+    for (let i = 0; i < a.length; i++) s += Math.abs(a[i] - b[i]);
+    return s;
   };
 
   it('с точными ориентациями панорама совпадает с исходной', () => {
-    const { rgba, coverage } = stitch(shots.map((s) => s.truth));
-    expect(coverage).toBeGreaterThan(0.995);
-    expect(mae(rgba, world.data as Uint8ClampedArray, W, H)).toBeLessThan(6);
+    for (const deghost of [false, true]) {
+      const { rgba, coverage } = stitch(imgs, truthCams, undefined, deghost);
+      expect(coverage).toBeGreaterThan(0.995);
+      expect(mae(rgba, truthData, W, H)).toBeLessThan(6);
+    }
   });
 
   it('уточнение по картинке исправляет ошибки гироскопа и FOV', () => {
-    const noisyErr = mae(stitch(shots.map((s) => s.noisy)).rgba, world.data as Uint8ClampedArray, W, H);
+    const noisyErr = mae(stitch(imgs, shots.map((s) => s.noisy)).rgba, truthData, W, H);
     const res = refine(
-      shots.map((s) => ({ lum: lumOf(s.img), w: PW, h: PH, cam: s.noisy })),
+      shots.map((s) => ({ lum: lumOf(s.img), rgb: s.img.data as Uint8ClampedArray, w: PW, h: PH, cam: s.noisy })),
       { anchor: 0 },
     );
-    const refinedErr = mae(stitch(res.cams, res.gains).rgba, world.data as Uint8ClampedArray, W, H);
+    const refinedErr = mae(stitch(imgs, res.cams, res.gains).rgba, truthData, W, H);
     console.log(
       `ошибка: с шумом ${noisyErr.toFixed(2)} → после уточнения ${refinedErr.toFixed(2)}; ` +
-        `FOV×${res.fovScale.toFixed(3)} (идеал ${(1 / 1.05).toFixed(3)} по тангенсу ≈ ${(
+        `FOV×${res.fovScale.toFixed(3)} (идеал ≈ ${(
           Math.tan((TRUE_VFOV * DEG) / 2) / Math.tan((TRUE_VFOV * 1.05 * DEG) / 2)
         ).toFixed(3)}); NCC ${res.scoreBefore.toFixed(3)} → ${res.scoreAfter.toFixed(3)}`,
     );
     expect(res.scoreAfter).toBeGreaterThan(res.scoreBefore);
     expect(refinedErr).toBeLessThan(noisyErr * 0.7);
+  });
+
+  it('прохожий, попавший в один кадр, не остаётся полупрозрачным призраком', () => {
+    // в кадр горизонта k «заходит» пурпурный прохожий — на краю, где соседний кадр главнее
+    const k = 2;
+    const ghosted = imgs.map((im, i) => {
+      if (i !== k) return im;
+      const data = new Uint8ClampedArray(im.data);
+      for (let y = Math.round(PH * 0.35); y < PH * 0.65; y++) {
+        for (let x = Math.round(PW * 0.81); x < PW * 0.96; x++) {
+          const o = (y * PW + x) * 4;
+          data[o] = 255; data[o + 1] = 0; data[o + 2] = 255;
+        }
+      }
+      return { data, w: PW, h: PH };
+    });
+    const plainDiff = sumDiff(stitch(ghosted, truthCams, undefined, false).rgba, stitch(imgs, truthCams, undefined, false).rgba);
+    const fixedDiff = sumDiff(stitch(ghosted, truthCams).rgba, stitch(imgs, truthCams).rgba);
+    console.log(`след прохожего: без подавления ${plainDiff}, с подавлением ${fixedDiff}`);
+    expect(fixedDiff).toBeLessThan(plainDiff * 0.25);
+  });
+
+  it('разный баланс белого между кадрами выравнивается', () => {
+    const cast = imgs.map((im, i) => {
+      if (i % 3 !== 1) return im;
+      const data = new Uint8ClampedArray(im.data);
+      for (let o = 0; o < data.length; o += 4) {
+        data[o] = data[o] * 1.2;
+        data[o + 2] = data[o + 2] * 0.8;
+      }
+      return { data, w: PW, h: PH };
+    });
+    const castErr = mae(stitch(cast, truthCams).rgba, truthData, W, H);
+    const res = refine(
+      cast.map((im, i) => ({ lum: lumOf(im), rgb: im.data as Uint8ClampedArray, w: PW, h: PH, cam: truthCams[i] })),
+      { anchor: 0, refineFov: false, refineRotation: false },
+    );
+    const fixedErr = mae(stitch(cast, truthCams, res.gains).rgba, truthData, W, H);
+    console.log(`цветовой сдвиг: ошибка ${castErr.toFixed(2)} → ${fixedErr.toFixed(2)}`);
+    expect(fixedErr).toBeLessThan(castErr * 0.75);
   });
 });
