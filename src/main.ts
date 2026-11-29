@@ -1,4 +1,5 @@
 import './styles.css';
+import { isNativeApp } from './core/native';
 import { mountCapture } from './screens/capture';
 import { mountGallery } from './screens/gallery';
 import { mountStitching } from './screens/stitching';
@@ -33,6 +34,6 @@ function route() {
 window.addEventListener('hashchange', route);
 route();
 
-if (import.meta.env.PROD && 'serviceWorker' in navigator) {
+if (import.meta.env.PROD && !isNativeApp() && 'serviceWorker' in navigator) {
   window.addEventListener('load', () => navigator.serviceWorker.register('./sw.js').catch(() => {}));
 }

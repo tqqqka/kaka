@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { isNativeApp, nativeShare, saveToGallery } from '../core/native';
 import { DeviceOrientationSource, requestOrientationPermission } from '../core/orientation';
 import { forwardOf, pitchOfDir, yawOfDir } from '../core/projection';
 import { deletePanorama, getPanorama, type PanoramaRecord } from '../core/storage';
@@ -131,7 +132,8 @@ export function mountViewer(root: HTMLElement, id: string): () => void {
 
     // ----- интерфейс -----
     const gyroBtn = h('button', { class: 'tool', onclick: () => toggleGyro() }, icon('gyro'), h('span', null, 'Гироскоп'));
-    const canShare = (() => {
+    const native = isNativeApp();
+    const canShare = native || (() => {
       try {
         return !!navigator.canShare?.({ files: [new File([rec.image], fileName(rec), { type: 'image/jpeg' })] });
       } catch {
@@ -156,14 +158,23 @@ export function mountViewer(root: HTMLElement, id: string): () => void {
       h(
         'div',
         { class: 'viewer-bottom' },
-        h('button', { class: 'tool', onclick: () => download() }, icon('download'), h('span', null, 'Скачать')),
+        h('button', { class: 'tool', onclick: () => download() }, icon('download'), h('span', null, native ? 'Сохранить' : 'Скачать')),
         canShare ? h('button', { class: 'tool', onclick: () => share() }, icon('share'), h('span', null, 'Поделиться')) : null,
         gyroBtn,
         h('button', { class: 'tool danger', onclick: () => remove() }, icon('trash'), h('span', null, 'Удалить')),
       ),
     );
 
-    function download() {
+    async function download() {
+      if (native) {
+        try {
+          const album = await saveToGallery(rec.image, fileName(rec));
+          toast(`Сохранено в галерею: ${album}`);
+        } catch (e) {
+          toast((e as Error).message || 'Не удалось сохранить');
+        }
+        return;
+      }
       const a = h('a', { href: url, download: fileName(rec) });
       document.body.append(a);
       a.click();
@@ -172,6 +183,10 @@ export function mountViewer(root: HTMLElement, id: string): () => void {
     }
 
     async function share() {
+      if (native) {
+        await nativeShare(rec.image, fileName(rec)).catch((e) => toast((e as Error).message || 'Не удалось поделиться'));
+        return;
+      }
       const file = new File([rec.image], fileName(rec), { type: 'image/jpeg' });
       try {
         await navigator.share({ files: [file], title: 'Панорама 360°' });

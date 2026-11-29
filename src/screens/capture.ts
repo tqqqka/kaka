@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { CameraError, LONG_SIDE_FOV, openCamera, type FrameSource, type Lens } from '../core/camera';
 import { makeCanvas } from '../core/images';
+import { isNativeApp, keepScreenOn } from '../core/native';
 import {
   DeviceOrientationSource,
   requestOrientationPermission,
@@ -69,7 +70,12 @@ function errorContent(e: unknown): UiError {
   if (e instanceof CameraError) {
     switch (e.code) {
       case 'denied':
-        return new UiError('Нет доступа к камере', 'Разреши доступ к камере для этого сайта в настройках браузера и попробуй снова.');
+        return new UiError(
+          'Нет доступа к камере',
+          isNativeApp()
+            ? 'Разреши доступ к камере: Настройки → Приложения → Панорама 360 → Разрешения.'
+            : 'Разреши доступ к камере для этого сайта в настройках браузера и попробуй снова.',
+        );
       case 'insecure':
         return new UiError('Нужен HTTPS', 'Камера в браузере работает только по защищённой ссылке (https://).');
       case 'not-found':
@@ -354,6 +360,7 @@ function runSession(el: HTMLElement, orientation: OrientationSource, source: Fra
     .then((l) => (wakeLock = l))
     .catch(() => {});
   (screen.orientation as unknown as { lock?: (o: string) => Promise<void> })?.lock?.('portrait')?.catch(() => {});
+  keepScreenOn(true);
 
   const nextTarget = () => plan.find((t) => !captured.has(t.id));
 
@@ -575,6 +582,7 @@ function runSession(el: HTMLElement, orientation: OrientationSource, source: Fra
       texNext.dispose();
       renderer.dispose();
       wakeLock?.release().catch(() => {});
+      keepScreenOn(false);
       delete (window as unknown as Record<string, unknown>).__pano;
     },
   };

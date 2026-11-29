@@ -11,8 +11,11 @@
   --danger: #ff5d6c;
   --good: #3ddc97;
   --glass: rgba(12, 14, 20, 0.5);
-  --top: calc(env(safe-area-inset-top) + 12px);
-  --bottom: calc(env(safe-area-inset-bottom) + 16px);
+  /* в Android-приложении Capacitor сам передаёт отступы через --safe-area-inset-* */
+  --sat: max(env(safe-area-inset-top, 0px), var(--safe-area-inset-top, 0px));
+  --sab: max(env(safe-area-inset-bottom, 0px), var(--safe-area-inset-bottom, 0px));
+  --top: calc(var(--sat) + 12px);
+  --bottom: calc(var(--sab) + 16px);
 }
 
 *,
@@ -163,7 +166,7 @@ h2 {
 .gallery {
   max-width: 1040px;
   margin: 0 auto;
-  padding: calc(env(safe-area-inset-top) + 28px) 16px calc(env(safe-area-inset-bottom) + 120px);
+  padding: calc(var(--sat) + 28px) 16px calc(var(--sab) + 120px);
 }
 
 .gallery-head {
@@ -309,7 +312,7 @@ h2 {
 .fab {
   position: fixed;
   left: 50%;
-  bottom: calc(env(safe-area-inset-bottom) + 22px);
+  bottom: calc(var(--sab) + 22px);
   transform: translateX(-50%);
   display: flex;
   align-items: center;
@@ -349,7 +352,7 @@ h2 {
   touch-action: pan-y;
   display: flex;
   justify-content: center;
-  padding: calc(env(safe-area-inset-top) + 56px) 20px calc(env(safe-area-inset-bottom) + 24px);
+  padding: calc(var(--sat) + 56px) 20px calc(var(--sab) + 24px);
   background: radial-gradient(120% 70% at 50% 0%, #1c2245 0%, var(--bg) 62%);
   z-index: 2;
 }
@@ -648,7 +651,7 @@ h2 {
   position: absolute;
   left: 16px;
   right: 16px;
-  bottom: calc(env(safe-area-inset-bottom) + 20px);
+  bottom: calc(var(--sab) + 20px);
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -930,7 +933,7 @@ h2 {
 .toast {
   position: fixed;
   left: 50%;
-  bottom: calc(env(safe-area-inset-bottom) + 110px);
+  bottom: calc(var(--sab) + 110px);
   max-width: calc(100% - 32px);
   transform: translate(-50%, 16px);
   padding: 12px 18px;
@@ -970,7 +973,7 @@ h2 {
 .modal {
   width: 100%;
   max-width: 400px;
-  margin-bottom: env(safe-area-inset-bottom);
+  margin-bottom: var(--sab);
   padding: 22px;
   border-radius: 22px;
   background: var(--surface);
